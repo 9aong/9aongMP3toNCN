@@ -1,1 +1,316 @@
-
+name: Build Android APK
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Write Android project
+        run: |
+          mkdir -p app/src/main/java/com/nine/mp3toncn
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS); repositories { google(); mavenCentral() } }
+          rootProject.name = "9aongMp3ToNcn"
+          include ':app'
+          EOF
+          cat > build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' apply false }
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' }
+          android {
+              namespace 'com.nine.mp3toncn'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.nine.mp3toncn'
+                  minSdk 26
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
+              buildTypes { release { minifyEnabled false } }
+              compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <application android:label="9aong MP3 to NCN" android:theme="@android:style/Theme.Material.Light">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+          cat > app/src/main/java/com/nine/mp3toncn/MainActivity.java <<'EOF'
+          package com.nine.mp3toncn;
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.database.Cursor;
+          import android.media.MediaCodec;
+          import android.media.MediaExtractor;
+          import android.media.MediaFormat;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.provider.DocumentsContract;
+          import android.provider.OpenableColumns;
+          import android.view.Gravity;
+          import android.widget.Button;
+          import android.widget.LinearLayout;
+          import android.widget.TextView;
+          import java.io.ByteArrayOutputStream;
+          import java.io.File;
+          import java.io.FileOutputStream;
+          import java.io.InputStream;
+          import java.io.OutputStream;
+          import java.nio.ByteBuffer;
+          import java.nio.charset.StandardCharsets;
+          import java.util.ArrayList;
+          import java.util.List;
+          public class MainActivity extends Activity {
+              private TextView status;
+              private Uri picked;
+              private String baseName = "song";
+              @Override protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setGravity(Gravity.CENTER);
+                  root.setPadding(48, 48, 48, 48);
+                  TextView title = new TextView(this);
+                  title.setText("9aong MP3 to NCN");
+                  title.setTextSize(26);
+                  title.setGravity(Gravity.CENTER);
+                  root.addView(title);
+                  status = new TextView(this);
+                  status.setText("เลือกไฟล์ MP3 ก่อนครับ");
+                  status.setTextSize(17);
+                  status.setGravity(Gravity.CENTER);
+                  status.setPadding(0, 40, 0, 40);
+                  root.addView(status);
+                  Button pick = new Button(this);
+                  pick.setText("เลือกไฟล์ MP3");
+                  pick.setOnClickListener(v -> {
+                      Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                      i.addCategory(Intent.CATEGORY_OPENABLE);
+                      i.setType("audio/*");
+                      startActivityForResult(i, 1);
+                  });
+                  root.addView(pick);
+                  Button convert = new Button(this);
+                  convert.setText("แปลงเป็น NCN / LYR / CUR");
+                  convert.setOnClickListener(v -> {
+                      if (picked == null) { status.setText("ยังไม่ได้เลือกไฟล์ MP3 ครับ"); return; }
+                      Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+                      startActivityForResult(i, 2);
+                  });
+                  root.addView(convert);
+                  setContentView(root);
+              }
+              @Override protected void onActivityResult(int req, int res, Intent data) {
+                  super.onActivityResult(req, res, data);
+                  if (res != RESULT_OK || data == null || data.getData() == null) return;
+                  if (req == 1) {
+                      picked = data.getData();
+                      baseName = queryName(picked);
+                      status.setText("เลือกแล้ว: " + baseName + "\nกดปุ่มแปลง แล้วเลือกโฟลเดอร์ที่จะเซฟครับ");
+                  } else if (req == 2) {
+                      Uri tree = data.getData();
+                      status.setText("กำลังแปลง รอสักครู่ครับ...");
+                      new Thread(() -> {
+                          try {
+                              List<Integer> notes = analyze(picked);
+                              saveAll(tree, notes);
+                              runOnUiThread(() -> status.setText("เซฟครบ 3 ไฟล์แล้วครับ\n" + baseName + ".ncn\n" + baseName + ".lyr\n" + baseName + ".cur"));
+                          } catch (Exception e) {
+                              runOnUiThread(() -> status.setText("แปลงไม่สำเร็จ: " + e.getMessage()));
+                          }
+                      }).start();
+                  }
+              }
+              private String queryName(Uri uri) {
+                  String name = "song";
+                  try (Cursor c = getContentResolver().query(uri, null, null, null, null)) {
+                      if (c != null && c.moveToFirst()) {
+                          int idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                          if (idx >= 0) name = c.getString(idx);
+                      }
+                  } catch (Exception ignored) {}
+                  int dot = name.lastIndexOf('.');
+                  if (dot > 0) name = name.substring(0, dot);
+                  return name.replaceAll("[\\\\/:*?\"<>|]", "_");
+              }
+              private List<Integer> analyze(Uri uri) throws Exception {
+                  File tmp = new File(getCacheDir(), "input.mp3");
+                  try (InputStream in = getContentResolver().openInputStream(uri);
+                       OutputStream out = new FileOutputStream(tmp)) {
+                      byte[] buf = new byte[8192]; int n;
+                      while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                  }
+                  MediaExtractor ex = new MediaExtractor();
+                  ex.setDataSource(tmp.getAbsolutePath());
+                  int track = -1; MediaFormat format = null;
+                  for (int i = 0; i < ex.getTrackCount(); i++) {
+                      MediaFormat f = ex.getTrackFormat(i);
+                      String mime = f.getString(MediaFormat.KEY_MIME);
+                      if (mime != null && mime.startsWith("audio/")) { track = i; format = f; break; }
+                  }
+                  if (track < 0) throw new Exception("ไม่พบเสียงในไฟล์นี้");
+                  ex.selectTrack(track);
+                  int sampleRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE);
+                  int channels = format.containsKey(MediaFormat.KEY_CHANNEL_COUNT) ? format.getInteger(MediaFormat.KEY_CHANNEL_COUNT) : 1;
+                  MediaCodec codec = MediaCodec.createDecoderByType(format.getString(MediaFormat.KEY_MIME));
+                  codec.configure(format, null, null, 0);
+                  codec.start();
+                  List<Integer> notes = new ArrayList<>();
+                  List<Short> window = new ArrayList<>();
+                  int windowSize = sampleRate / 4;
+                  boolean inputDone = false, outputDone = false;
+                  MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+                  while (!outputDone) {
+                      if (!inputDone) {
+                          int inIdx = codec.dequeueInputBuffer(10000);
+                          if (inIdx >= 0) {
+                              ByteBuffer inBuf = codec.getInputBuffer(inIdx);
+                              int size = ex.readSampleData(inBuf, 0);
+                              if (size < 0) {
+                                  codec.queueInputBuffer(inIdx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+                                  inputDone = true;
+                              } else {
+                                  codec.queueInputBuffer(inIdx, 0, size, ex.getSampleTime(), 0);
+                                  ex.advance();
+                              }
+                          }
+                      }
+                      int outIdx = codec.dequeueOutputBuffer(info, 10000);
+                      if (outIdx >= 0) {
+                          ByteBuffer outBuf = codec.getOutputBuffer(outIdx);
+                          outBuf.position(info.offset);
+                          outBuf.limit(info.offset + info.size);
+                          while (outBuf.remaining() >= 2 * channels) {
+                              short s = outBuf.getShort();
+                              for (int ch = 1; ch < channels; ch++) outBuf.getShort();
+                              window.add(s);
+                              if (window.size() >= windowSize) {
+                                  notes.add(pitchToNote(window, sampleRate));
+                                  window.clear();
+                              }
+                          }
+                          codec.releaseOutputBuffer(outIdx, false);
+                          if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) outputDone = true;
+                      }
+                  }
+                  codec.stop(); codec.release(); ex.release();
+                  if (notes.isEmpty()) notes.add(60);
+                  return notes;
+              }
+              private int pitchToNote(List<Short> w, int sampleRate) {
+                  long energy = 0;
+                  for (short s : w) energy += (long) s * s;
+                  double rms = Math.sqrt((double) energy / w.size());
+                  if (rms < 300) return -1;
+                  int crossings = 0;
+                  for (int i = 1; i < w.size(); i++) {
+                      if ((w.get(i - 1) < 0 && w.get(i) >= 0) || (w.get(i - 1) >= 0 && w.get(i) < 0)) crossings++;
+                  }
+                  double freq = crossings * (double) sampleRate / (2.0 * w.size());
+                  if (freq < 50 || freq > 2000) return -1;
+                  int note = (int) Math.round(69 + 12 * (Math.log(freq / 440.0) / Math.log(2)));
+                  return Math.max(36, Math.min(96, note));
+              }
+              private byte[] buildMidi(List<Integer> notes) throws Exception {
+                  ByteArrayOutputStream track = new ByteArrayOutputStream();
+                  writeVarLen(track, 0);
+                  track.write(0xFF); track.write(0x51); track.write(3);
+                  track.write(0x07); track.write(0xA1); track.write(0x20);
+                  int last = -1;
+                  for (int note : notes) {
+                      if (last >= 0) {
+                          writeVarLen(track, 120);
+                          track.write(0x80); track.write(last); track.write(0);
+                          writeVarLen(track, 0);
+                      } else {
+                          writeVarLen(track, 0);
+                      }
+                      if (note >= 0) {
+                          track.write(0x90); track.write(note); track.write(96);
+                          last = note;
+                      } else {
+                          last = -1;
+                          writeVarLen(track, 120);
+                          track.write(0xFF); track.write(0x01); track.write(0);
+                      }
+                  }
+                  if (last >= 0) {
+                      writeVarLen(track, 120);
+                      track.write(0x80); track.write(last); track.write(0);
+                      writeVarLen(track, 0);
+                  }
+                  track.write(0xFF); track.write(0x2F); track.write(0);
+                  ByteArrayOutputStream out = new ByteArrayOutputStream();
+                  out.write("MThd".getBytes(StandardCharsets.US_ASCII));
+                  writeInt(out, 6); writeShort(out, 0); writeShort(out, 1); writeShort(out, 480);
+                  out.write("MTrk".getBytes(StandardCharsets.US_ASCII));
+                  writeInt(out, track.size());
+                  out.write(track.toByteArray());
+                  return out.toByteArray();
+              }
+              private void writeVarLen(ByteArrayOutputStream out, int v) {
+                  if (v >= 128) out.write((v >> 7) | 0x80);
+                  out.write(v & 0x7F);
+              }
+              private void writeInt(ByteArrayOutputStream out, int v) {
+                  out.write((v >> 24) & 0xFF); out.write((v >> 16) & 0xFF);
+                  out.write((v >> 8) & 0xFF); out.write(v & 0xFF);
+              }
+              private void writeShort(ByteArrayOutputStream out, int v) {
+                  out.write((v >> 8) & 0xFF); out.write(v & 0xFF);
+              }
+              private void saveAll(Uri tree, List<Integer> notes) throws Exception {
+                  String docId = DocumentsContract.getTreeDocumentId(tree);
+                  Uri dir = DocumentsContract.buildDocumentUriUsingTree(tree, docId);
+                  saveOne(dir, baseName + ".ncn", "audio/midi", buildMidi(notes));
+                  StringBuilder lyr = new StringBuilder();
+                  lyr.append(baseName).append("\n");
+                  for (int i = 0; i < notes.size(); i++) {
+                      if (notes.get(i) >= 0) lyr.append(i * 250).append(" note ").append(notes.get(i)).append("\n");
+                  }
+                  saveOne(dir, baseName + ".lyr", "text/plain", lyr.toString().getBytes(StandardCharsets.UTF_8));
+                  ByteArrayOutputStream cur = new ByteArrayOutputStream();
+                  cur.write("CUR1".getBytes(StandardCharsets.US_ASCII));
+                  for (int i = 0; i < notes.size(); i++) {
+                      writeInt(cur, i * 250);
+                      cur.write(notes.get(i) < 0 ? 0 : notes.get(i));
+                  }
+                  saveOne(dir, baseName + ".cur", "application/octet-stream", cur.toByteArray());
+              }
+              private void saveOne(Uri dir, String name, String mime, byte[] data) throws Exception {
+                  Uri file = DocumentsContract.createDocument(getContentResolver(), dir, mime, name);
+                  if (file == null) throw new Exception("สร้างไฟล์ " + name + " ไม่ได้");
+                  try (OutputStream out = getContentResolver().openOutputStream(file)) {
+                      out.write(data);
+                  }
+              }
+          }
+          EOF
+      - name: Build APK
+        run: gradle assembleRelease
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: 9aongMp3ToNcn-APK
+          path: app/build/outputs/apk/release/*.apk
