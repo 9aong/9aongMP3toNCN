@@ -413,8 +413,8 @@ jobs:
                     KOTLIN
             - name: Build APK
               run: |
-              gradle wrapper --gradle-version 8.7 || true
-              ./gradlew assembleRelease || gradle assembleRelease
+               gradle wrapper --gradle-version 8.7 || true
+               ./gradlew assembleRelease || gradle assembleRelease
             - name: Upload APK
              uses: actions/upload-artifact@v4
              with:
