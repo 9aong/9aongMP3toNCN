@@ -411,8 +411,8 @@ jobs:
             }
           }
                     KOTLIN
-      - name: Build APK
-        run: |
+            - name: Build APK
+                run: |
           gradle wrapper --gradle-version 8.7 || true
           ./gradlew assembleRelease || gradle assembleRelease
       - name: Upload APK
