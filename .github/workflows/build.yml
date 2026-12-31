@@ -405,8 +405,7 @@ jobs:
                 saveOne("$base.lyr", "text/plain", lyricText.toByteArray(Charsets.UTF_8))
                 saveOne("$base.cur", "application/octet-stream", cursorBytes!!)
                 status.text = "เซฟครบ 3 ไฟล์แล้ว: $base.ncn, $base.lyr, $base.cur"
-              } 
-                        } catch (e: Exception) {
+               } catch (e: Exception) {
                 status.text = "เซฟไม่สำเร็จ: ${e.message}"
               }
             }
