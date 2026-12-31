@@ -205,12 +205,199 @@ jobs:
                 }
               }
               codec.stop(); codec.release(); extractor.release()
-        - name: Build APK
-        run: |
-          gradle wrapper --gradle-version 8.7 || true
-          ./gradlew assembleRelease || gradle assembleRelease
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: 9aongMp3ToNcn-APK
-          path: app/build/outputs/apk/release/app-release.apk
+              return Pair(out.toFloatArray(), sampleRate)
+            }
+            fun fft(re: DoubleArray, im: DoubleArray) {
+              val n = re.size
+              var j = 0
+              for (i in 1 until n) {
+                var bit = n shr 1
+                while (j and bit != 0) { j = j xor bit; bit = bit shr 1 }
+                j = j or bit
+                if (i < j) {
+                  var t = re[i]; re[i] = re[j]; re[j] = t
+                  t = im[i]; im[i] = im[j]; im[j] = t
+                }
+              }
+              var len = 2
+              while (len <= n) {
+                val ang = -2 * PI / len
+                val wr = cos(ang); val wi = sin(ang)
+                for (i in 0 until n step len) {
+                  var cwr = 1.0; var cwi = 0.0
+                  for (k in 0 until len / 2) {
+                    val ur = re[i + k]; val ui = im[i + k]
+                    val vr = re[i + k + len / 2] * cwr - im[i + k + len / 2] * cwi
+                    val vi = re[i + k + len / 2] * cwi + im[i + k + len / 2] * cwr
+                    re[i + k] = ur + vr; im[i + k] = ui + vi
+                    re[i + k + len / 2] = ur - vr; im[i + k + len / 2] = ui - vi
+                    val nwr = cwr * wr - cwi * wi; cwi = cwr * wi + cwi * wr; cwr = nwr
+                  }
+                }
+                len = len shl 1
+              }
+            }
+            data class Note(val start: Double, val end: Double, val pitch: Int, val velocity: Int)
+            fun transcribe(samples: FloatArray, sampleRate: Int): List<Note> {
+              val frame = 4096; val hop = 1024
+              val raw = ArrayList<Pair<Double, Int>>()
+              var pos = 0
+              while (pos + frame < samples.size) {
+                var rms = 0.0
+                val re = DoubleArray(frame); val im = DoubleArray(frame)
+                for (i in 0 until frame) {
+                  val s = samples[pos + i].toDouble()
+                  rms += s * s
+                  val window = 0.5 - 0.5 * cos(2 * PI * i / frame)
+                  re[i] = s * window
+                }
+                rms = sqrt(rms / frame)
+                val time = pos.toDouble() / sampleRate
+                if (rms < 0.02) {
+                  raw.add(Pair(time, -1))
+                } else {
+                  fft(re, im)
+                  val minBin = (80.0 * frame / sampleRate).toInt()
+                  val maxBin = (1200.0 * frame / sampleRate).toInt()
+                  var bestBin = minBin; var bestMag = 0.0
+                  for (b in minBin..maxBin) {
+                    val mag = sqrt(re[b] * re[b] + im[b] * im[b])
+                    val harmonic = if (b * 2 < frame / 2) sqrt(re[b * 2] * re[b * 2] + im[b * 2] * im[b * 2]) * 0.5 else 0.0
+                    val score = mag + harmonic
+                    if (score > bestMag) { bestMag = score; bestBin = b }
+                  }
+                  val freq = bestBin.toDouble() * sampleRate / frame
+                  val midi = (69 + 12 * log2(freq / 440.0)).roundToInt().coerceIn(40, 96)
+                  raw.add(Pair(time, midi))
+                }
+                pos += hop
+              }
+              val notes = ArrayList<Note>()
+              var i = 0
+              while (i < raw.size) {
+                val pitch = raw[i].second
+                if (pitch < 0) { i++; continue }
+                var j = i
+                while (j + 1 < raw.size && raw[j + 1].second == pitch) j++
+                val start = raw[i].first
+                val end = raw[j].first + hop.toDouble() / sampleRate
+                if (end - start >= 0.09) notes.add(Note(start, end, pitch, 105))
+                i = j + 1
+              }
+              return notes
+            }
+            fun detectDrums(samples: FloatArray, sampleRate: Int): List<Pair<Double, Int>> {
+              val drums = ArrayList<Pair<Double, Int>>()
+              val hop = 1024
+              var prevEnergy = 0.0
+              var lastTime = -1.0
+              var count = 0
+              var pos = 0
+              while (pos + hop < samples.size) {
+                var energy = 0.0
+                for (i in 0 until hop) {
+                  val s = samples[pos + i].toDouble()
+                  energy += s * s
+                }
+                energy = sqrt(energy / hop)
+                val time = pos.toDouble() / sampleRate
+                if (energy > prevEnergy * 1.8 && energy > 0.08 && time - lastTime > 0.22) {
+                  drums.add(Pair(time, if (count % 2 == 0) 36 else 38))
+                  count++; lastTime = time
+                }
+                prevEnergy = energy
+                pos += hop
+              }
+              return drums
+            }
+            fun vlq(value: Int): ByteArray {
+              if (value == 0) return byteArrayOf(0)
+              val bytes = ArrayList<Byte>()
+              var v = value
+              while (v > 0) { bytes.add((v and 0x7F).toByte()); v = v shr 7 }
+              bytes.reverse()
+              for (i in 0 until bytes.size - 1) bytes[i] = (bytes[i].toInt() or 0x80).toByte()
+              return bytes.toByteArray()
+            }
+            fun track(events: List<Pair<Int, ByteArray>>): ByteArray {
+              val out = ByteArrayOutputStream()
+              var lastTick = 0
+              for ((tick, data) in events.sortedBy { it.first }) {
+                out.write(vlq(max(0, tick - lastTick)))
+                out.write(data)
+                lastTick = tick
+              }
+              out.write(vlq(0))
+              out.write(byteArrayOf(0xFF.toByte(), 0x2F, 0))
+              val body = out.toByteArray()
+              val result = ByteArrayOutputStream()
+              result.write("MTrk".toByteArray())
+              result.write(byteArrayOf((body.size shr 24).toByte(), (body.size shr 16).toByte(), (body.size shr 8).toByte(), body.size.toByte()))
+              result.write(body)
+              return result.toByteArray()
+            }
+            fun buildMidi(notes: List<Note>, drums: List<Pair<Double, Int>>): ByteArray {
+              val ticksPerSecond = 960
+              val tempoTrack = track(listOf(
+                Pair(0, byteArrayOf(0xFF.toByte(), 0x51, 3, 0x07, 0xA1.toByte(), 0x20)),
+                Pair(0, byteArrayOf(0xFF.toByte(), 0x03, 4) + "9aong".substring(0, 4).toByteArray())
+              ))
+              val melodyEvents = ArrayList<Pair<Int, ByteArray>>()
+              melodyEvents.add(Pair(0, byteArrayOf(0xC0.toByte(), 0)))
+              melodyEvents.add(Pair(0, byteArrayOf(0xC1.toByte(), 33)))
+              melodyEvents.add(Pair(0, byteArrayOf(0xC2.toByte(), 48)))
+              for (n in notes) {
+                val start = (n.start * ticksPerSecond).roundToInt()
+                val end = (n.end * ticksPerSecond).roundToInt()
+                melodyEvents.add(Pair(start, byteArrayOf(0x90.toByte(), n.pitch.toByte(), n.velocity.toByte())))
+                melodyEvents.add(Pair(end, byteArrayOf(0x80.toByte(), n.pitch.toByte(), 0)))
+                val bass = (n.pitch - 24).coerceIn(28, 60)
+                melodyEvents.add(Pair(start, byteArrayOf(0x91.toByte(), bass.toByte(), 100)))
+                melodyEvents.add(Pair(end, byteArrayOf(0x81.toByte(), bass.toByte(), 0)))
+                melodyEvents.add(Pair(start, byteArrayOf(0x92.toByte(), (n.pitch - 12).coerceIn(40, 84).toByte(), 55)))
+                melodyEvents.add(Pair(end, byteArrayOf(0x82.toByte(), (n.pitch - 12).coerceIn(40, 84).toByte(), 0)))
+              }
+              val drumEvents = ArrayList<Pair<Int, ByteArray>>()
+              for ((time, pitch) in drums) {
+                val start = (time * ticksPerSecond).roundToInt()
+                drumEvents.add(Pair(start, byteArrayOf(0x99.toByte(), pitch.toByte(), 120)))
+                drumEvents.add(Pair(start + 120, byteArrayOf(0x89.toByte(), pitch.toByte(), 0)))
+                drumEvents.add(Pair(start, byteArrayOf(0x99.toByte(), 42, 70)))
+                drumEvents.add(Pair(start + 60, byteArrayOf(0x89.toByte(), 42, 0)))
+              }
+              val out = ByteArrayOutputStream()
+              out.write("MThd".toByteArray())
+              out.write(byteArrayOf(0, 0, 0, 6, 0, 1, 0, 3, 0x01, 0xE0.toByte()))
+              out.write(tempoTrack)
+              out.write(track(melodyEvents))
+              out.write(track(drumEvents))
+              return out.toByteArray()
+            }
+            fun buildCursor(lineCount: Int, duration: Double): ByteArray {
+              val out = ByteArrayOutputStream()
+              val ticksPerSecond = 960
+              for (i in 0 until lineCount) {
+                val tick = if (lineCount <= 1) 0 else (duration * ticksPerSecond * i / lineCount).roundToInt()
+                out.write(tick and 0xFF)
+                out.write((tick shr 8) and 0xFF)
+                out.write((tick shr 16) and 0xFF)
+                out.write((tick shr 24) and 0xFF)
+              }
+              return out.toByteArray()
+            }
+            fun saveFiles(treeUri: Uri) {
+              try {
+                val docId = DocumentsContract.getTreeDocumentId(treeUri)
+                val folderUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                val base = nameBox.text.toString().trim().ifEmpty { "song" }
+                  .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+                fun saveOne(fileName: String, mime: String, bytes: ByteArray) {
+                  val uri = DocumentsContract.createDocument(contentResolver, folderUri, mime, fileName)
+                    ?: throw Exception("สร้างไฟล์ $fileName ไม่ได้")
+                  contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                }
+                saveOne("$base.ncn", "audio/midi", midiBytes!!)
+                saveOne("$base.lyr", "text/plain", lyricText.toByteArray(Charsets.UTF_8))
+                saveOne("$base.cur", "application/octet-stream", cursorBytes!!)
+                status.text = "เซฟครบ 3 ไฟล์แล้ว: $base.ncn, $base.lyr, $base.cur"
+              } 
