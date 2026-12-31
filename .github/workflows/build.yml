@@ -401,3 +401,18 @@ jobs:
                 saveOne("$base.cur", "application/octet-stream", cursorBytes!!)
                 status.text = "เซฟครบ 3 ไฟล์แล้ว: $base.ncn, $base.lyr, $base.cur"
               } 
+                        } catch (e: Exception) {
+                status.text = "เซฟไม่สำเร็จ: ${e.message}"
+              }
+            }
+          }
+          KOTLIN
+      - name: Build APK
+        run: |
+          gradle wrapper --gradle-version 8.7 || true
+          ./gradlew assembleRelease || gradle assembleRelease
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: 9aongMp3ToNcn-APK
+          path: app/build/outputs/apk/release/app-release.apk
