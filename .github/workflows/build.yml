@@ -410,7 +410,7 @@ jobs:
               }
             }
           }
-          KOTLIN
+          KOTLIN by
       - name: Build APK
         run: |
           gradle wrapper --gradle-version 8.7 || true
@@ -419,4 +419,4 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: 9aongMp3ToNcn-APK
-          path: app/build/outputs/apk/release/9aongMP3toNCN.apk
+          path: app/build/outputs/apk/release/*.apk
